@@ -8,6 +8,9 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/SampleScene.unity
     guid: 9fc0d4010bbf28b4594072e72b8655ab
+  - enabled: 0
+    path: Assets/Scenes/HallwayScene.unity
+    guid: 9eaea29bb7c14fa46b363b95de7a8596
   m_configObjects:
     Unity.XR.Oculus.Settings: {fileID: 11400000, guid: 5791351ac76c8d14494a4680de625d9b, type: 2}
     com.unity.dt.app-ui: {fileID: 11400000, guid: 1b1c20d82303e4b5781c3ef50ac1449f, type: 2}

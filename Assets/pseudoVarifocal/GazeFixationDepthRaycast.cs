@@ -1,9 +1,3 @@
-
-
-/// before changes in 1/17/2026
-// GazeFixationDepthRaycast.cs
-// Updated to provide clean gaze origin/direction outputs for motion classification and to manage marker visibility.
-
 using System;                     // StringComparison
 using System.Collections.Generic; // HashSet
 using UnityEngine;                // Unity
@@ -12,6 +6,10 @@ using UnityEngine;                // Unity
 using UnityEngine.Android;        // Android runtime permission API
 #endif
 
+/// <summary>
+/// Publishes the current eye or head ray and its nearest eligible hit. Tracking loss
+/// is reported immediately to consumers, even when the diagnostic label is delayed.
+/// </summary>
 public class GazeFixationDepthRaycast : MonoBehaviour
 {
     // ----------------------------
@@ -104,9 +102,10 @@ public class GazeFixationDepthRaycast : MonoBehaviour
 
     [Header("Debug")]
     public bool drawDebugRay = false;     // Draw ray in Scene view
-    public bool debugLog = true;          // Periodic logs
-    public bool showOnScreenDebug = true;  // OnGUI HUD
-    public bool showWorldDebugStatus = true; // XR-visible status label
+    public bool debugLog = false;         // Periodic logs
+    public bool showOnScreenDebug = false; // OnGUI HUD
+    [Tooltip("Show a headset warning after 0.35 seconds of continuous eye tracking loss.")]
+    public bool showWorldDebugStatus = false;
     public Vector3 worldDebugLocalOffset = new Vector3(-0.55f, 0.35f, 1.25f); // Camera-local status position
     public float worldDebugCharacterSize = 0.035f; // Text size in headset
 
@@ -115,6 +114,7 @@ public class GazeFixationDepthRaycast : MonoBehaviour
     // ----------------------------
 
     [Header("Permission + Startup")]
+    [Tooltip("Leave disabled when OVRManager already requests eye tracking at startup.")]
     public bool requestEyeTrackingPermissionOnEnable = true; // Request permission at runtime
     public bool autoStartEyeTracking = true;                 // Start eye tracking automatically
 
@@ -137,6 +137,10 @@ public class GazeFixationDepthRaycast : MonoBehaviour
     public bool UsedEyeGazeThisFrame => _usedEyeGazeThisFrame;         // Used eyes, not head fallback
     public bool HasValidEyeGazeThisFrame => _hasValidEyeGazeThisFrame; // Eye ray valid this frame
 
+    // This controls visual aids only. It never pauses tracking, changes a
+    // trial, or switches the participant's focus condition.
+    public bool GazeGuidesVisible { get; set; } = true;
+
     public bool EyeTrackingStarted => _eyeTrackingStarted; // Started OK
     public bool PermissionGranted => _permissionGranted;   // Permission state
     public bool EyeTrackingSupported => _eyeTrackingSupported; // Runtime/device support
@@ -154,6 +158,7 @@ public class GazeFixationDepthRaycast : MonoBehaviour
 
     private OVRPlugin.EyeGazesState _eyeGazesState; // Eye data container
     private Ray _gazeRayWorld;                      // Final ray
+    private Transform _resolvedTrackingSpace;
 
     private bool _hasHit;              // Hit flag
     private Collider _hitCollider;     // Hit collider
@@ -176,6 +181,13 @@ public class GazeFixationDepthRaycast : MonoBehaviour
     private Material _autoWorldMarkerMaterial; // Runtime red marker material
     private GameObject _worldDebugStatusGO;
     private TextMesh _worldDebugText;
+    private const float EyeLossWarningDelay = 0.35f;
+    private const float DiagnosticRefreshInterval = 0.25f;
+    private float _eyeLossStartedAt = -1f;
+    private bool _headsetUnmounted;
+    private float _nextWorldDebugRefresh;
+    private float _nextScreenDebugRefresh;
+    private string _screenDebugText;
 
     private bool _permissionGranted = false;         // Permission status
     private bool _eyeTrackingStarted = false;        // Started?
@@ -183,30 +195,103 @@ public class GazeFixationDepthRaycast : MonoBehaviour
     private bool _eyeTrackingSupported = false;
     private bool _eyeTrackingRuntimeEnabled = false;
     private string _lastEyeTrackingStatus = "Not started";
+    private float _nextTrackingAttempt;
+    private bool _reportedEyeSample;
+    private bool _reportedTrackingIssue;
 
 #if UNITY_ANDROID && !UNITY_EDITOR
-    private bool _permissionRequestInFlight = false; // Request in flight (Android only)
-    private const string ANDROID_EYE_TRACKING_PERMISSION = "com.oculus.permission.EYE_TRACKING";
+    private bool _permissionRequestedThisEnable;
+    private const string ANDROID_EYE_TRACKING_PERMISSION = OVRPermissionsRequester.EyeTrackingPermission;
+#endif
+
+    private void Awake()
+    {
+#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+        foreach (string arg in Environment.GetCommandLineArgs())
+            if (string.Equals(arg, "-participant", StringComparison.OrdinalIgnoreCase))
+                GazeGuidesVisible = false;
+#endif
+    }
+
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+    private void Update()
+    {
+        // The operator can check tracking, then remove the cursor and warnings
+        // without taking the headset off or restarting the current trial.
+        if (!Application.isFocused) return;
+#if ENABLE_INPUT_SYSTEM
+        var keyboard = UnityEngine.InputSystem.Keyboard.current;
+        if (keyboard != null && keyboard.f8Key.wasPressedThisFrame)
+            GazeGuidesVisible = !GazeGuidesVisible;
+#elif ENABLE_LEGACY_INPUT_MANAGER
+        if (Input.GetKeyDown(KeyCode.F8)) GazeGuidesVisible = !GazeGuidesVisible;
+#endif
+    }
 #endif
 
     private void OnEnable()
     {
+        _headsetUnmounted = false;
+        OVRManager.HMDUnmounted += OnHeadsetUnmounted;
+        OVRManager.HMDMounted += OnHeadsetMounted;
         EnsureHitBuffer();                // Ensure buffer
         AutoResolveReferencesIfMissing(); // Resolve references
         RebuildIgnoreColliderCache();     // Rebuild ignore cache
 
-        if (requestEyeTrackingPermissionOnEnable)
-            TryRequestEyeTrackingPermission(); // Request permission
+#if UNITY_ANDROID && !UNITY_EDITOR
+        _permissionRequestedThisEnable = false;
+        OVRPermissionsRequester.PermissionGranted += OnOvrPermissionGranted;
+#endif
+        _permissionGranted = OVRPermissionsRequester.IsPermissionGranted(OVRPermissionsRequester.Permission.EyeTracking);
+        if (requestEyeTrackingPermissionOnEnable && gazeMode != GazeMode.HeadOnly)
+            TryRequestEyeTrackingPermission();
 
         if (autoStartEyeTracking)
             TryStartEyeTrackingIfPossible();   // Try start
     }
 
+    private void OnApplicationPause(bool paused)
+    {
+        if (paused) ResetTrackingSession();
+    }
+
+    private void OnHeadsetUnmounted()
+    {
+        _headsetUnmounted = true;
+        ResetTrackingSession();
+    }
+
+    private void OnHeadsetMounted()
+    {
+        _headsetUnmounted = false;
+        ResetTrackingSession();
+    }
+
+    // A Link mount transition need not pause the PC player. Discard the old
+    // ray and any pending warning, then let LateUpdate check the runtime anew.
+    private void ResetTrackingSession()
+    {
+        _eyeTrackingStarted = _eyeTrackingRuntimeEnabled = false;
+        _nextTrackingAttempt = 0f;
+        ClearSampleFlags();
+        ClearRayAndHit();
+        _fixationDepthSmoothed = fallbackDistanceMeters;
+        _eyeLossStartedAt = -1f;
+        _nextWorldDebugRefresh = _nextScreenDebugRefresh = 0f;
+        _screenDebugText = null;
+        if (_worldDebugStatusGO != null) _worldDebugStatusGO.SetActive(false);
+    }
+
     private void OnDisable()
     {
+        OVRManager.HMDUnmounted -= OnHeadsetUnmounted;
+        OVRManager.HMDMounted -= OnHeadsetMounted;
         // Stop eye tracking to avoid stale states
         try { OVRPlugin.StopEyeTracking(); } catch { }
-        _eyeTrackingStarted = false; // Reset
+        ResetTrackingSession();
+        _lastEyeTrackingStatus = "Not started";
+        _reportedEyeSample = _reportedTrackingIssue = false;
+        _resolvedTrackingSpace = null;
         DestroyAutoWorldMarkerSafe(); // Clean runtime marker
         DestroyWorldDebugStatusSafe(); // Clean runtime status label
 
@@ -239,18 +324,26 @@ public class GazeFixationDepthRaycast : MonoBehaviour
 
     private void LateUpdate()
     {
+        if (_headsetUnmounted) return;
         EnsureHitBuffer();                // Ensure buffer
         AutoResolveReferencesIfMissing(); // Keep references correct
 
-        if (autoStartEyeTracking)
-            TryStartEyeTrackingIfPossible(); // Keep trying until it starts
+        // Avoid polling the native startup/permission APIs at headset frame
+        // rate on unsupported hardware or after the user declines permission.
+        if (autoStartEyeTracking && gazeMode != GazeMode.HeadOnly &&
+            (!_eyeTrackingStarted || !_hasValidEyeGazeThisFrame) && Time.unscaledTime >= _nextTrackingAttempt)
+        {
+            _nextTrackingAttempt = Time.unscaledTime + 0.5f;
+            // Link can stop the tracker without pausing the Windows player.
+            // Recheck the runtime after lost samples, without restarting on a blink.
+            if (_eyeTrackingStarted && (!OVRPlugin.initialized || !OVRPlugin.eyeTrackingEnabled))
+                _eyeTrackingStarted = _eyeTrackingRuntimeEnabled = false;
+            TryStartEyeTrackingIfPossible();
+        }
 
         Ray rayWorld = default; // Final ray for this frame
 
-        _usedEyeGazeThisFrame = false;        // Reset flag
-        _hasValidEyeGazeThisFrame = false;    // Reset flag
-        _leftValid = _rightValid = false;      // Reset per-eye validity
-        _leftConf = _rightConf = 0f;           // Reset per-eye confidence
+        ClearSampleFlags();
 
         if (gazeMode == GazeMode.HeadOnly)
         {
@@ -266,20 +359,17 @@ public class GazeFixationDepthRaycast : MonoBehaviour
             _hasValidEyeGazeThisFrame = eyeOk; // Publish validity
             _usedEyeGazeThisFrame = eyeOk;     // Used eyes only if valid
 
-            if (!eyeOk)
-            {
-                if (gazeMode == GazeMode.EyeOnly)
-                {
-                    _gazeRayWorld = default; // Clear ray
-                    ClearHitState();         // Clear hit state
-                    UpdateWorldMarker(false);// Update marker
-                    UpdateWorldDebugStatus(); // Keep XR status visible
-                    return;                  // No fallback outputs
-                }
+            if (!eyeOk && gazeMode == GazeMode.EyePreferred_HeadFallback)
+                rayWorld = BuildHeadFallbackRay();
+        }
 
-                rayWorld = BuildHeadFallbackRay(); // Head fallback
-                _usedEyeGazeThisFrame = false;     // Mark as head fallback
-            }
+        // EyeOnly has no ray during a blink. Reject invalid head poses here too,
+        // before a malformed direction can reach Physics or the depth filter.
+        if (!IsUsableRay(rayWorld.origin, rayWorld.direction))
+        {
+            ClearRayAndHit();
+            UpdateWorldDebugStatus();
+            return;
         }
 
         _gazeRayWorld = rayWorld; // Store final ray
@@ -300,10 +390,7 @@ public class GazeFixationDepthRaycast : MonoBehaviour
         }
         else
         {
-            _hitCollider = null;             // Clear collider
-            _hitPointWorld = Vector3.zero;   // Clear point
-            _hitNormalWorld = Vector3.zero;  // Clear normal
-            _hitDistance = 0f;               // Clear distance
+            ClearHitState();
         }
 
         float depthRaw = hit ? hitInfo.distance : fallbackDistanceMeters; // Depth choice
@@ -341,6 +428,35 @@ public class GazeFixationDepthRaycast : MonoBehaviour
         UpdateWorldDebugStatus();
     }
 
+    private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+    private static bool IsUsableRay(Vector3 origin, Vector3 direction)
+    {
+        float lengthSquared = direction.sqrMagnitude;
+        return IsFinite(origin.sqrMagnitude) && IsFinite(lengthSquared) && lengthSquared > 1e-6f;
+    }
+
+    private bool TryGetEyeRay(OVRPlugin.EyeGazeState eye, out Ray ray)
+    {
+        ray = default;
+        if (!eye.IsValid || !IsFinite(eye.Confidence) || eye.Confidence < confidenceThreshold)
+            return false;
+
+        // A zero quaternion can produce a plausible forward vector. Reject it
+        // before combining the eyes so the other eye can still supply a ray.
+        var pose = eye.Pose.ToOVRPose();
+        float rotationLength = Quaternion.Dot(pose.orientation, pose.orientation);
+        if (!IsFinite(rotationLength) || rotationLength <= 1e-6f)
+            return false;
+
+        Vector3 direction = pose.orientation * Vector3.forward;
+        if (!IsUsableRay(pose.position, direction))
+            return false;
+
+        ray = new Ray(pose.position, direction);
+        return true;
+    }
+
     private bool TryBuildEyeGazeRayWorld(out Ray rayWorld)
     {
         rayWorld = default; // Init
@@ -352,12 +468,13 @@ public class GazeFixationDepthRaycast : MonoBehaviour
         }
         catch
         {
+            _lastEyeTrackingStatus = "Eye gaze query failed";
             return false; // API failed
         }
 
-        if (!ok)
+        if (!ok || _eyeGazesState.EyeGazes == null || _eyeGazesState.EyeGazes.Length < 2)
         {
-            _lastEyeTrackingStatus = "GetEyeGazesState returned false";
+            _lastEyeTrackingStatus = "No eye gaze data";
             return false; // No data
         }
 
@@ -367,72 +484,63 @@ public class GazeFixationDepthRaycast : MonoBehaviour
         _leftConf = left.Confidence;  // Cache confidence
         _rightConf = right.Confidence;// Cache confidence
 
-        bool leftOk = left.IsValid && left.Confidence >= confidenceThreshold;   // Filter left
-        bool rightOk = right.IsValid && right.Confidence >= confidenceThreshold;// Filter right
+        _leftValid = TryGetEyeRay(left, out Ray leftRay);
+        _rightValid = TryGetEyeRay(right, out Ray rightRay);
 
-        _leftValid = leftOk;   // Publish left valid
-        _rightValid = rightOk; // Publish right valid
-
-        if (!leftOk && !rightOk)
+        if (!_leftValid && !_rightValid)
         {
-            _lastEyeTrackingStatus =
-                "No valid eye. L valid=" + left.IsValid + " conf=" + _leftConf.ToString("F2") +
-                " R valid=" + right.IsValid + " conf=" + _rightConf.ToString("F2");
+            // Confidence values are formatted only when diagnostics refresh.
+            _lastEyeTrackingStatus = "No valid eye sample";
             return false; // No usable eye data
         }
 
-        Vector3 originTS; // Origin in tracking space
-        Vector3 dirTS;    // Direction in tracking space
+        Ray localRay = _leftValid ? leftRay : rightRay;
+        if (_leftValid && _rightValid)
+            localRay = new Ray((leftRay.origin + rightRay.origin) * 0.5f,
+                               leftRay.direction + rightRay.direction);
 
-        if (leftOk && rightOk)
+        if (trackingSpace == null)
         {
-            var lp = left.Pose.ToOVRPose();  // Left pose
-            var rp = right.Pose.ToOVRPose(); // Right pose
-
-            originTS = (lp.position + rp.position) * 0.5f; // Midpoint origin
-
-            Vector3 lDir = (lp.orientation * Vector3.forward).normalized; // Left forward
-            Vector3 rDir = (rp.orientation * Vector3.forward).normalized; // Right forward
-
-            dirTS = (lDir + rDir).normalized; // Average direction
-        }
-        else if (leftOk)
-        {
-            var lp = left.Pose.ToOVRPose(); // Left pose
-            originTS = lp.position;         // Origin
-            dirTS = (lp.orientation * Vector3.forward).normalized; // Direction
-        }
-        else
-        {
-            var rp = right.Pose.ToOVRPose(); // Right pose
-            originTS = rp.position;          // Origin
-            dirTS = (rp.orientation * Vector3.forward).normalized; // Direction
+            _lastEyeTrackingStatus = "Tracking space unavailable";
+            return false;
         }
 
-        Transform ts = ResolveTrackingSpaceTransform(); // Resolve TrackingSpace
-        if (ts == null)
-            return false; // Cannot convert to world
-
-        Vector3 originWS = ts.TransformPoint(originTS);          // To world
-        Vector3 dirWS = ts.TransformDirection(dirTS).normalized; // To world
+        Vector3 originWS = trackingSpace.TransformPoint(localRay.origin);
+        Vector3 dirWS = trackingSpace.TransformDirection(localRay.direction);
+        if (!IsUsableRay(originWS, dirWS))
+        {
+            _lastEyeTrackingStatus = "Invalid world gaze ray";
+            return false;
+        }
 
         rayWorld = new Ray(originWS, dirWS); // Build ray
         _lastEyeTrackingStatus = "Eye gaze valid";
+        if (!_reportedEyeSample)
+        {
+            // Confirm real samples independently of HMD and controller startup.
+            Debug.Log("[FocusWeave] First valid eye gaze sample received.", this);
+            _reportedEyeSample = true;
+        }
         return true; // Success
     }
 
-    private Transform ResolveTrackingSpaceTransform()
+    private void ResolveTrackingSpaceIfNeeded()
     {
+        // Reading Object.name creates managed strings. Inspect the hierarchy
+        // only until a usable reference is found or the assignment changes.
+        if (trackingSpace != null && trackingSpace == _resolvedTrackingSpace)
+            return;
+
         if (trackingSpace != null)
         {
             if (trackingSpace.name.IndexOf("OVRCameraRig", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 Transform childTS = trackingSpace.Find("TrackingSpace"); // Find child
-                if (childTS != null) trackingSpace = childTS;           // Fix
+                if (childTS == null) return; // The rig may still be initializing.
+                trackingSpace = childTS;
             }
 
             if (trackingSpace.GetComponent<Camera>() != null ||
-                trackingSpace.name.IndexOf("CenterEye", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 trackingSpace.name.IndexOf("Eye", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 Transform t = trackingSpace; // Start from assigned transform
@@ -440,14 +548,16 @@ public class GazeFixationDepthRaycast : MonoBehaviour
                 {
                     if (t.name.IndexOf("TrackingSpace", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        trackingSpace = t; // Fix
-                        break;
+                        _resolvedTrackingSpace = trackingSpace = t;
+                        return;
                     }
                     t = t.parent; // Climb
                 }
+                return;
             }
 
-            return trackingSpace; // Return fixed
+            _resolvedTrackingSpace = trackingSpace;
+            return;
         }
 
         if (Camera.main != null)
@@ -456,12 +566,14 @@ public class GazeFixationDepthRaycast : MonoBehaviour
             for (int i = 0; i < 25 && t != null; i++)
             {
                 if (t.name.IndexOf("TrackingSpace", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return t; // Found TrackingSpace
+                {
+                    _resolvedTrackingSpace = trackingSpace = t;
+                    return;
+                }
                 t = t.parent; // Climb
             }
         }
 
-        return null; // Not found
     }
 
     private Ray BuildHeadFallbackRay()
@@ -476,14 +588,13 @@ public class GazeFixationDepthRaycast : MonoBehaviour
 #if UNITY_ANDROID && !UNITY_EDITOR
         _permissionGranted = OVRPermissionsRequester.IsPermissionGranted(OVRPermissionsRequester.Permission.EyeTracking);
 
-        if (_permissionGranted || _permissionRequestInFlight)
+        if (_permissionGranted || _permissionRequestedThisEnable)
             return;
 
-        _permissionRequestInFlight = true; // Mark in flight
+        // A denial must not reopen the system dialog on the next retry.
+        // A later grant in system settings is still picked up by the runtime check.
+        _permissionRequestedThisEnable = true;
         _lastEyeTrackingStatus = "Requesting eye tracking permission";
-
-        OVRPermissionsRequester.PermissionGranted -= OnOvrPermissionGranted;
-        OVRPermissionsRequester.PermissionGranted += OnOvrPermissionGranted;
 
         var callbacks = new PermissionCallbacks();
         callbacks.PermissionGranted += perm =>
@@ -492,9 +603,9 @@ public class GazeFixationDepthRaycast : MonoBehaviour
                 return;
 
             _permissionGranted = true;
-            _permissionRequestInFlight = false;
             _lastEyeTrackingStatus = "Eye tracking permission granted";
-            TryStartEyeTrackingIfPossible();
+            if (this != null && isActiveAndEnabled && autoStartEyeTracking)
+                TryStartEyeTrackingIfPossible();
         };
         callbacks.PermissionDenied += perm =>
         {
@@ -502,17 +613,7 @@ public class GazeFixationDepthRaycast : MonoBehaviour
                 return;
 
             _permissionGranted = false;
-            _permissionRequestInFlight = false;
             _lastEyeTrackingStatus = "Eye tracking permission denied";
-        };
-        callbacks.PermissionDeniedAndDontAskAgain += perm =>
-        {
-            if (perm != ANDROID_EYE_TRACKING_PERMISSION)
-                return;
-
-            _permissionGranted = false;
-            _permissionRequestInFlight = false;
-            _lastEyeTrackingStatus = "Eye tracking permission denied and do-not-ask-again";
         };
 
         Permission.RequestUserPermission(ANDROID_EYE_TRACKING_PERMISSION, callbacks);
@@ -543,7 +644,7 @@ public class GazeFixationDepthRaycast : MonoBehaviour
         if (_eyeTrackingRuntimeEnabled)
         {
             _eyeTrackingStarted = true;
-            _lastEyeTrackingStatus = "Eye gaze valid";
+            _lastEyeTrackingStatus = "Waiting for the first eye sample";
             return;
         }
 
@@ -555,15 +656,16 @@ public class GazeFixationDepthRaycast : MonoBehaviour
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         _permissionGranted = OVRPermissionsRequester.IsPermissionGranted(OVRPermissionsRequester.Permission.EyeTracking);
-        if (requestEyeTrackingPermissionOnEnable && !_permissionGranted)
+        if (!_permissionGranted)
         {
-            TryRequestEyeTrackingPermission();
+            if (requestEyeTrackingPermissionOnEnable) TryRequestEyeTrackingPermission();
+            else _lastEyeTrackingStatus = "Waiting for eye tracking permission";
             return; // Wait for permission
         }
 #endif
 
         bool started = false; // Start status
-        try { started = OVRPlugin.StartEyeTracking(); } catch (Exception e) { _lastEyeTrackingStatus = "Start exception: " + e.Message; } // Try start
+        try { started = OVRPlugin.StartEyeTracking(); } catch (Exception) { /* Recheck runtime state below. */ }
 
         // Re-check: SDK v57+ may have enabled it asynchronously or via OVRManager.
         if (!started) started = OVRPlugin.eyeTrackingEnabled;
@@ -571,10 +673,7 @@ public class GazeFixationDepthRaycast : MonoBehaviour
         if (!started)
         {
             _eyeTrackingRuntimeEnabled = OVRPlugin.eyeTrackingEnabled;
-            _lastEyeTrackingStatus =
-                "StartEyeTracking failed. supported=" + _eyeTrackingSupported +
-                " enabled=" + _eyeTrackingRuntimeEnabled +
-                " permission=" + _permissionGranted;
+            _lastEyeTrackingStatus = "StartEyeTracking failed";
             return;
         }
 
@@ -590,8 +689,7 @@ public class GazeFixationDepthRaycast : MonoBehaviour
             return;
 
         _permissionGranted = true;
-        _permissionRequestInFlight = false;
-        TryStartEyeTrackingIfPossible();
+        if (autoStartEyeTracking) TryStartEyeTrackingIfPossible();
     }
 #endif
 
@@ -659,6 +757,12 @@ public class GazeFixationDepthRaycast : MonoBehaviour
 
     private void UpdateWorldMarker(bool hasSurfaceHit)
     {
+        if (!GazeGuidesVisible)
+        {
+            if (worldFixationMarker != null && worldFixationMarker.gameObject.activeSelf)
+                worldFixationMarker.gameObject.SetActive(false);
+            return;
+        }
         if (worldFixationMarker == null && autoCreateWorldFixationMarker)
             CreateAutoWorldFixationMarker(); // Ensure visible eye debug marker
 
@@ -763,6 +867,22 @@ public class GazeFixationDepthRaycast : MonoBehaviour
         _autoWorldMarkerMaterial = null;
     }
 
+    private void ClearSampleFlags()
+    {
+        _usedEyeGazeThisFrame = _hasValidEyeGazeThisFrame = false;
+        _leftValid = _rightValid = false;
+        _leftConf = _rightConf = 0f;
+    }
+
+    private void ClearRayAndHit()
+    {
+        _gazeRayWorld = default;
+        _fixationPointWorld = Vector3.zero;
+        ClearHitState();
+        if (worldFixationMarker != null && worldFixationMarker.gameObject.activeSelf)
+            worldFixationMarker.gameObject.SetActive(false);
+    }
+
     private void ClearHitState()
     {
         _hasHit = false;                // Clear flag
@@ -777,25 +897,7 @@ public class GazeFixationDepthRaycast : MonoBehaviour
         if (headFallbackCamera == null)
             headFallbackCamera = Camera.main; // Default
 
-        if (trackingSpace != null && trackingSpace.name.IndexOf("OVRCameraRig", StringComparison.OrdinalIgnoreCase) >= 0)
-        {
-            var child = trackingSpace.Find("TrackingSpace"); // Find child
-            if (child != null) trackingSpace = child;        // Fix
-        }
-
-        if (trackingSpace == null && Camera.main != null)
-        {
-            Transform t = Camera.main.transform; // Start from camera
-            for (int i = 0; i < 25 && t != null; i++)
-            {
-                if (t.name.IndexOf("TrackingSpace", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    trackingSpace = t; // Assign
-                    break;
-                }
-                t = t.parent; // Climb
-            }
-        }
+        ResolveTrackingSpaceIfNeeded();
 
         if (ignoreRoot == null && Camera.main != null)
         {
@@ -814,16 +916,42 @@ public class GazeFixationDepthRaycast : MonoBehaviour
 
     private void UpdateWorldDebugStatus()
     {
-        if (!showWorldDebugStatus)
+        if (!GazeGuidesVisible || !showWorldDebugStatus || gazeMode == GazeMode.HeadOnly)
         {
+            _eyeLossStartedAt = -1f;
+            _nextWorldDebugRefresh = 0f;
             DestroyWorldDebugStatusSafe();
             return;
+        }
+
+        // Blinks should not flash a warning. This timer only gates the label,
+        // never the raw validity flags used by the experiment.
+        if (_usedEyeGazeThisFrame && _hasValidEyeGazeThisFrame)
+        {
+            _eyeLossStartedAt = -1f;
+            _nextWorldDebugRefresh = 0f;
+            if (_worldDebugStatusGO != null && _worldDebugStatusGO.activeSelf)
+                _worldDebugStatusGO.SetActive(false);
+            return;
+        }
+
+        float now = Time.unscaledTime;
+        if (_eyeLossStartedAt < 0f)
+            _eyeLossStartedAt = now;
+        if (now - _eyeLossStartedAt < EyeLossWarningDelay || now < _nextWorldDebugRefresh)
+            return;
+
+        if (!_reportedTrackingIssue && !_eyeTrackingStarted)
+        {
+            Debug.LogWarning("[FocusWeave] Eye gaze unavailable. " + _lastEyeTrackingStatus, this);
+            _reportedTrackingIssue = true;
         }
 
         Camera cam = headFallbackCamera != null ? headFallbackCamera : Camera.main;
         if (cam == null)
             return;
 
+        _nextWorldDebugRefresh = now + DiagnosticRefreshInterval;
         if (_worldDebugStatusGO == null)
         {
             _worldDebugStatusGO = new GameObject("Runtime Eye Tracking Status");
@@ -846,20 +974,16 @@ public class GazeFixationDepthRaycast : MonoBehaviour
         if (_worldDebugText == null)
             return;
 
-        bool eyeOk = _usedEyeGazeThisFrame && _hasValidEyeGazeThisFrame;
-        _worldDebugStatusGO.SetActive(!eyeOk);
-        if (eyeOk) return;
+        if (!_worldDebugStatusGO.activeSelf)
+            _worldDebugStatusGO.SetActive(true);
         _worldDebugText.characterSize = Mathf.Max(0.005f, worldDebugCharacterSize);
-        _worldDebugText.color = eyeOk ? Color.green : (_eyeTrackingStarted ? Color.yellow : Color.red);
-        _worldDebugText.text =
-            (eyeOk ? "EYE TRACKING OK" : "NO EYE TRACKING") + "\n" +
-            "OVR init: " + _ovrPluginInitialized + "\n" +
-            "Supported: " + _eyeTrackingSupported + "  Started: " + _eyeTrackingStarted + "\n" +
-            "Permission: " + _permissionGranted + "\n" +
-            "Used eye: " + _usedEyeGazeThisFrame + "  Valid: " + _hasValidEyeGazeThisFrame + "\n" +
-            "L " + _leftValid + " " + _leftConf.ToString("F2") +
-            "  R " + _rightValid + " " + _rightConf.ToString("F2") + "\n" +
-            _lastEyeTrackingStatus;
+        _worldDebugText.color = _eyeTrackingStarted ? Color.yellow : Color.red;
+        // Keep the headset readable. Detailed per-eye data is in the optional desktop HUD.
+        _worldDebugText.text = "Eye gaze unavailable\n" + _lastEyeTrackingStatus;
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        if (_ovrPluginInitialized && !_eyeTrackingSupported && !_eyeTrackingStarted)
+            _worldDebugText.text = "Eye gaze unavailable\nCheck Meta OpenXR and eye tracking over Link.";
+#endif
     }
 
     private void DestroyWorldDebugStatusSafe()
@@ -876,9 +1000,19 @@ public class GazeFixationDepthRaycast : MonoBehaviour
 
     private void OnGUI()
     {
-        if (!showOnScreenDebug) return; // Off
+        if (_headsetUnmounted || !GazeGuidesVisible || !showOnScreenDebug || Event.current.type != EventType.Repaint) return;
 
-        string s =
+        if (_screenDebugText == null || Time.unscaledTime >= _nextScreenDebugRefresh)
+        {
+            _screenDebugText = BuildScreenDebugText();
+            _nextScreenDebugRefresh = Time.unscaledTime + DiagnosticRefreshInterval;
+        }
+        GUI.Label(new Rect(10, 10, 1000, 340), _screenDebugText);
+    }
+
+    private string BuildScreenDebugText()
+    {
+        return
             "GazeMode: " + gazeMode + "\n" +
             "OVRPluginInitialized: " + _ovrPluginInitialized + "\n" +
             "PermissionGranted: " + _permissionGranted + "\n" +
@@ -893,7 +1027,6 @@ public class GazeFixationDepthRaycast : MonoBehaviour
             "TrackingSpace: " + (trackingSpace ? trackingSpace.name : "null") + "\n" +
             "HasHit: " + _hasHit + "  HitCol: " + (_hitCollider ? _hitCollider.name : "null");
 
-        GUI.Label(new Rect(10, 10, 1000, 340), s); // Draw HUD
     }
 }
 

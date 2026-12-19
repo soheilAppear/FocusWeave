@@ -1,10 +1,12 @@
 using UnityEngine;
 using OculusSampleFramework;
+using FocusWeave;
 
 /// <summary>
-/// Single world-space red eye-gaze marker for the current target.
-/// This is the only red dot path; screen-space debug dots are disabled in the blur script.
+/// Live marker for the current gaze ray. Sample after the raycaster's LateUpdate
+/// so a held blur fixation or last frame's head pose cannot pin the cursor.
 /// </summary>
+[DefaultExecutionOrder(100)]
 public class CurrentTargetOnlyWorldDot : MonoBehaviour
 {
     [Header("References")]
@@ -15,21 +17,22 @@ public class CurrentTargetOnlyWorldDot : MonoBehaviour
     [Header("Visibility")]
     public bool requireEyeGaze = true;
     [Tooltip("Show dot using head-direction fallback when eye tracking is unavailable.")]
-    public bool showWithHeadFallback = true;
+    public bool showWithHeadFallback = false;
     public bool showForAnyValidEyeGaze = true;
     public bool hideWhenNotOnTarget = false;
+    [Tooltip("Near a target edge, keep the dot at target depth instead of jumping to the background.")]
     public bool placeAtTargetDepthWhenNoTargetHit = true;
 
     [Header("Target Gate")]
     [Range(0.01f, 1.5f)]
-    public float softTargetRadiusMeters = 0.55f;
+    public float softTargetRadiusMeters = 0.45f;
 
     [Header("Dot Shape")]
     [Range(0.005f, 0.20f)]
-    public float minDiameterMeters = 0.045f;
+    public float minDiameterMeters = 0.005f;
 
     [Range(0.1f, 5.0f)]
-    public float angularSizeDeg = 0.85f;
+    public float angularSizeDeg = 0.65f;
 
     [Range(0f, 0.10f)]
     public float surfaceOffsetMeters = 0.025f;
@@ -77,7 +80,7 @@ public class CurrentTargetOnlyWorldDot : MonoBehaviour
         AutoResolveReferencesIfMissing();
         PrepareDotIfNeeded();
 
-        if (dotTransform == null || gaze == null)
+        if (dotTransform == null || gaze == null || !gaze.isActiveAndEnabled || !gaze.GazeGuidesVisible)
         {
             SetDotVisible(false);
             return;
@@ -90,13 +93,10 @@ public class CurrentTargetOnlyWorldDot : MonoBehaviour
             targetAppear.CurrentTargetTransform != null;
 
         Ray gazeRay = gaze.GazeRayWorld;
-        bool hasAnyGazeRay = gazeRay.direction.sqrMagnitude > 1e-6f;
-        bool eyeOk =
-            !requireEyeGaze ||
-            (gaze.UsedEyeGazeThisFrame && gaze.HasValidEyeGazeThisFrame) ||
-            (showWithHeadFallback && hasAnyGazeRay);
-
-        if (!eyeOk || !hasAnyGazeRay)
+        // A fallback ray points straight out of the headset and looks like a
+        // frozen dot. Only use it when the scene explicitly asks for a preview.
+        bool liveEye = gaze.UsedEyeGazeThisFrame && gaze.HasValidEyeGazeThisFrame;
+        if (gazeRay.direction.sqrMagnitude <= 1e-6f || (requireEyeGaze && !liveEye && !showWithHeadFallback))
         {
             SetDotVisible(false);
             return;
@@ -116,13 +116,9 @@ public class CurrentTargetOnlyWorldDot : MonoBehaviour
             : 0f;
 
         bool canProjectToTargetDepth = placeAtTargetDepthWhenNoTargetHit && targetRayDistance > 0f;
-        bool nearTargetRay = false;
-
-        if (targetRayDistance > 0f)
-        {
-            Vector3 closestPoint = gazeRay.origin + rayDir * targetRayDistance;
-            nearTargetRay = Vector3.Distance(closestPoint, targetT.position) <= softTargetRadiusMeters;
-        }
+        float miss = targetRayDistance > 0f
+            ? Vector3.Distance(gazeRay.GetPoint(targetRayDistance), targetT.position)
+            : float.PositiveInfinity;
 
         if (!allowTarget && !showForAnyValidEyeGaze)
         {
@@ -130,41 +126,22 @@ public class CurrentTargetOnlyWorldDot : MonoBehaviour
             return;
         }
 
-        if (allowTarget && hideWhenNotOnTarget && !hitCurrent && !nearTargetRay)
+        if (allowTarget && hideWhenNotOnTarget && !hitCurrent && miss > softTargetRadiusMeters)
         {
             SetDotVisible(false);
             return;
         }
 
-        Vector3 dotPosition;
-        bool positionOnSurface = false;
-
-        if (hitCurrent)
-        {
-            dotPosition = gaze.HitPointWorld;
-            positionOnSurface = true;
-        }
-        else if (!hideWhenNotOnTarget && gaze.HasHit)
-        {
-            dotPosition = gaze.HitPointWorld;
-            positionOnSurface = true;
-        }
-        else if (canProjectToTargetDepth)
-        {
-            dotPosition = gazeRay.origin + rayDir * targetRayDistance;
-        }
-        else if (gaze.HasHit)
-        {
-            dotPosition = gaze.HitPointWorld;
-            positionOnSurface = true;
-        }
-        else
-        {
-            dotPosition = gaze.FixationPointWorld;
-        }
-
-        if (positionOnSurface)
-            dotPosition -= rayDir * surfaceOffsetMeters;
+        // Adjust only range, never gaze direction. A miss immediately beside
+        // the target must not place the dot on a wall many metres behind it.
+        float range = gaze.HasHit
+            ? Vector3.Dot(gaze.HitPointWorld - gazeRay.origin, rayDir)
+            : gaze.fallbackDistanceMeters;
+        if (canProjectToTargetDepth && !hitCurrent)
+            range = GazeGeometry.CursorRange(range, targetRayDistance, miss, softTargetRadiusMeters, gaze.HasHit);
+        if (gaze.HasHit)
+            range -= Mathf.Min(surfaceOffsetMeters, range * 0.5f);
+        Vector3 dotPosition = gazeRay.GetPoint(range);
 
         dotTransform.position = dotPosition;
         dotTransform.localScale = Vector3.one * ComputeWorldDiameter(dotPosition);

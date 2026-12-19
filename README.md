@@ -1,256 +1,250 @@
 # FocusWeave
-FocusWeave is a Unity XR research prototype for gaze-driven, pseudo-varifocal rendering on the Meta Quest. It combines Meta Quest eye tracking, target-aware raycasting, and a depth-aware foveated blur shader to manipulate perceived focus based on where the participant is looking during a distance-judgment task.
 
-The project is built around a simple experimental loop: show a target at a randomized distance, let the participant inspect it, transition to a walking/blank or passthrough state, and record the response before moving to the next trial. While the target is visible, FocusWeave engages a gaze-centered depth-of-field effect only when gaze is on the active target.
+**How does peripheral blur affect a person's judgment of distance in VR?** FocusWeave is a Unity experiment for Meta Quest Pro. A participant looks at a floor target, then estimates its distance after the target disappears. The operator can compare a sharp image, uniform blur across color channels, and separate blur for red, green and blue.
 
-FocusWeave 2 adds a physically grounded **chromatic aberration mode** (Thibos LCA model) alongside the original monochrome blur, plus smoother disengage behavior, near-distance blur boost, and live runtime tuning via controller grips.
+[See the demos](#demos) · [Run the experiment](#quick-start) · [Controls](#controls) · [How it works](#how-focus-stays-stable) · [Tests](#testing)
 
-## Demo Videos
+## Live blur controls · December 18, 2026
 
-### Part 1
-https://github.com/user-attachments/assets/390d2034-c4d7-41c2-8a8c-a8b9b05ec7f7
+![The live grip guide highlights each mode and steps through the blur strengths](docs/media/grip-guide.gif)
 
+Squeeze and release a **side grip** on the Quest Touch controller. The highlighted mode and intensity update above the floor target, so you can compare conditions during the same trial.
 
-### Part 2
-https://github.com/user-attachments/assets/f5c0bc25-02a3-4405-86d7-eef35e9f946f
+| Control | What changes in the headset |
+| --- | --- |
+| **Left grip** | Cycle through **Normal → Monochrome → Chromatic → Normal**. Normal gives a sharp reference. |
+| **Right grip** | Step the selected blur from **0.5× to 4.0×** in 0.5× increments, then return to 0.5×. Each blur mode remembers its own value. Normal ignores this grip. |
+| **F8** on the PC | Hide or restore the guide, gaze dot and tracking messages. For a session that starts with them hidden, launch with `-participant`. |
 
+The number is the **selected strength multiplier**. The amount of blur at each pixel also depends on gaze, depth and time spent looking at the target. The [guide](Assets/pseudoVarifocal/FocusGripGuide.cs) draws after the image effect, so the labels stay sharp even at 4.0×. It disappears during the black walking view.
 
-### Part 3
-https://github.com/user-attachments/assets/fba88f59-2bbf-49c4-8a3a-8f9b7a8797cb
+## Demos
 
+| Compare blur modes in the lab | Test gaze response in the hallway |
+| --- | --- |
+| [![Lab floor target and the live focus guide](docs/media/lab-controls.jpg)](docs/media/lab-controls.mp4) | [![Hallway target with peripheral blur and the gaze marker](docs/media/hallway-gaze.jpg)](docs/media/hallway-gaze.mp4) |
+| **[Watch the lab demo · 15 s](docs/media/lab-controls.mp4)** | **[Watch the hallway demo · 12 s](docs/media/hallway-gaze.mp4)** |
+| Watch the shelves as the left grip changes modes. The right grip steps through the meter and wraps back to 0.5×. | Watch the ceiling rails during a brief blink, a longer look away and a return to the target. The last two seconds show the participant view. |
 
-### Part 4
-https://github.com/user-attachments/assets/c33d84ce-f9b3-4ba3-adb9-1e7fa1dc6550
+Both clips are single-camera Unity renders with **simulated gaze, head movement and controller input**. The captions describe the scripted actions. The guide and focus effects come from the running project. [Earlier project recordings](#earlier-demo-videos) are also available.
 
+## Quick start
 
-### Part 5
-https://github.com/user-attachments/assets/b46a530e-66f5-412f-ae68-f94d1f19b8ec
+Clone the December 18 branch to get the in-headset controls shown above.
 
-
-### Part 6
-https://github.com/user-attachments/assets/e94d3239-c14c-4fa7-8a57-3b399c059fa0
-
-
-### Part 7
-https://github.com/user-attachments/assets/1c714702-6c2c-44f6-9c8f-d5a97b64b73a
-
-
-### Part 8
-https://github.com/user-attachments/assets/2119b48e-7bcb-43ae-8b2e-d8786174ef35
-
-
-### Part 9
-https://github.com/user-attachments/assets/f7941096-7c4c-4c06-b43a-007dff961e70
-
-
-
-
-## Highlights
-
-- Gaze-driven fixation ray using Meta `OVRPlugin` eye-gaze data, with head-direction fallback modes.
-- **Three rendering modes** switchable at runtime: `Off` (post-process bypassed — virtual scene renders normally), `Monochrome` (depth-aware foveated blur), and `Chromatic` (LCA simulation). Inspired by ChromaBlur (Cholewiak et al., SIGGRAPH 2017); this is a forward real-time post-process running at full frame rate, not their offline inverse-deconvolution pipeline.
-- **Chromatic aberration simulation** using the Thibos reduced chromatic eye model: red, green, and blue channels receive independent per-channel dioptric offsets (R −0.4 D, G 0 D, B +1.0 D), each sampling the blur mip chain at the depth mismatch for that wavelength.
-- Depth-aware foveated blur post-process that uses the camera depth texture and a gaze-centered focus window.
-- Target-gated engagement so the blur effect follows only the current trial target.
-- **Smooth disengage fade**: after the microsaccade grace window, blur fades out linearly over `disengageFadeSeconds` instead of snapping off, eliminating the texture-switching visual pop.
-- **Near-distance blur boost**: separate strength and base-blur multipliers increase blur response for close targets while preserving the far-target look.
-- Dynamic blur and fovea tuning from target distance and optional varifocal optical-focus mismatch (diopter-based).
-- **Live runtime tuning**: left grip cycles through focus modes; right grip steps through a preset blur-strength ladder.
-- Stereo-correct gaze UV: per-eye fixation UV is computed and selected in the shader via the stereo eye index.
-- Controller and hand-tracking input paths for running the experiment in-headset.
-- A reusable distance-judgment scene with lab assets, target prefabs, passthrough support, and reset points.
-
-## Project Info
-
-- Unity version: `6000.4.5f1`
-- Main scene: `Assets/Scenes/SampleScene.unity`
-- Target platform: Android / Meta Quest, configured with Quest Pro targeting enabled
-- License: MIT
-
-Key Unity packages:
-
-- `com.meta.xr.sdk.all` `71.0.0`
-- `com.unity.xr.oculus` `4.5.4`
-- `com.unity.xr.management` `4.5.3`
-- `com.unity.inputsystem` `1.19.0`
-- `com.unity.postprocessing` `3.5.4`
-- `com.unity.ai.inference` `2.6.1`
-
-## Repository Layout
-
-```text
-Assets/
-  Scenes/
-    SampleScene.unity                         # Main experiment scene
-  pseudoVarifocal/
-    GazeFixationDepthRaycast.cs               # Eye/head gaze ray, hit point, depth, debug marker
-    GazeDrivenDepthOfFieldPPv2.cs             # Camera post-process driver: mode switching, engagement, chromatic params
-    GazeDepthAwareFoveatedBlur.shader         # Fullscreen depth-aware blur; CHROMABLUR_ON keyword enables LCA path
-    CurrentTargetOnlyWorldDot.cs              # Optional world-space gaze marker
-    HandTrackingTrialInput.cs                 # Pinch gestures for trial/view controls
-  DistanceJudgmentMaterial/
-    TargetAppear.cs                           # Trial state machine, target placement, view modes
-    PlayerControllerRestView.cs               # Legacy/reset helper
-    BochaoTargets.prefab                      # Target pool prefab
-    New_OpenGL/, Maya/, Bochao_Targets/       # Lab (© Michigan Tech, Scott Kuhl), target, and texture assets
-  pretrained_model/
-    GazeFixationGate.onnx                     # Included ONNX model asset
-Packages/
-  manifest.json                               # Unity package dependencies
-ProjectSettings/
-  ProjectVersion.txt                          # Unity editor version
+```sh
+git clone --branch 2026-12-18-live-blur-controls --single-branch https://github.com/soheilAppear/FocusWeave.git
 ```
 
-## Getting Started
+Open the repository root in Unity Hub with **Unity 6000.4.5f1** and let Unity restore [the packages](Packages/manifest.json). Open [SampleScene](Assets/Scenes/SampleScene.unity) for the **3DLab** environment and Chromatic mode. Unity Play mode uses the open scene. The scene list enables the lab for builds and keeps [HallwayScene](Assets/Scenes/HallwayScene.unity) available for comparison.
 
-1. Install Unity `6000.4.5f1`.
-2. Clone this repository.
-3. Open the repository root in Unity Hub.
-4. Let Unity restore packages from `Packages/manifest.json`.
-5. Open `Assets/Scenes/SampleScene.unity`.
-6. Switch the build target to Android.
-7. Confirm XR Plug-in Management is using the Oculus loader.
-8. Build and run on a Meta Quest device.
+### Windows PC VR with Quest Link
 
-For eye-tracked behavior, use hardware and runtime settings that support eye tracking. The project includes runtime permission handling in `GazeFixationDepthRaycast`; if eye tracking is unavailable, use `EyePreferred_HeadFallback` or `HeadOnly` while developing.
+1. Open **Meta Horizon Link** on the PC and connect the Quest Pro by USB.
+2. In the headset, press the Meta button, open **Quick controls → Link**, choose the connected PC and select **Launch**. Wait for the PC VR dashboard to appear. [Meta’s wired Link guide](https://www.meta.com/help/quest/509273027107091/) shows how to enable Link if the control is missing.
+3. Press **Play** in the Unity Editor, or choose **File → Build Profiles → Windows → Build and Run** to create a Windows player. If you already built it, launch the resulting `.exe` after connecting Link. The Windows profile uses the Oculus loader with XR initialized at startup.
+4. Confirm that turning your head changes the view in the headset. A mirror window on the PC is normal.
 
-## Running the Experiment
+**If the app opens only on the monitor**, close the player, start Link inside the headset, then reopen the same `.exe`. A USB connection alone does not start a PC VR session. No rebuild is needed. In the Windows player log at `%USERPROFILE%\AppData\LocalLow\DefaultCompany\VR_Beta_12_28_2024\Player.log`, look for `Oculus XR Plugin Display Start` and `HMDMounted`. If you see `OVRPlugin failed to initialize`, check the Link session before relaunching.
 
-`TargetAppear` controls the trial lifecycle:
+**For Quest Pro eye tracking over Link**, open **Settings → Developer** in Meta Horizon Link on the PC. Enable **Developer Runtime Features** and **Eye tracking over Meta Horizon Link**. See [Meta’s developer settings for Link](https://developers.meta.com/vr/documentation/unity/unity-link/).
 
-1. `EXP_START`: ready state.
-2. `EXP_SHOW_TARGET`: resets the rig if configured, selects a trial target, places it at the trial distance, and makes it visible.
-3. `EXP_WALK`: hides the target if configured and applies the walking view mode.
-4. `EXP_RECORDED`: response/recording pause.
-5. `EXP_FINISHED`: all trials complete.
+The [Windows player](Assets/pseudoVarifocal/Focus/QuestLinkRuntime.cs) selects the Meta OpenXR runtime for its own process if installed in the standard location. It respects an existing `XR_RUNTIME_JSON` override and leaves the Windows default alone. Unity Editor Play mode uses the Editor’s runtime. If it uses SteamVR and cannot get eye data, select **Settings → General → OpenXR Runtime → Set Meta Horizon Link as active** in the PC app and restart the Editor. This changes the default for other OpenXR apps too.
 
-Trial distances are generated from two practice trials plus the main distance list in `TargetAppear.cs`. Targets are selected from the `BochaoTargets` array and are automatically given a collider if needed so gaze raycasts can hit them.
+### Standalone Quest Pro
+
+Install Android Build Support for the Unity version above. Select **Android** in Build Profiles, confirm that the Oculus loader is enabled under XR Plug-in Management, then build and run on Quest Pro.
+
+### Check the effect
+
+Enable and calibrate eye tracking on the headset and grant permission if prompted. Before pressing **A**, hold your head still and look around the lab. The red dot should follow your eyes even between targets. Check the player log for `First valid eye gaze sample received` to confirm real eye data.
+
+Press **A** once and keep looking at the target for about **1.5 seconds**. Watch the edges of furniture in your peripheral vision while keeping your gaze on the target. The target stays sharp. The dot disappears during a blink, but the blur holds steady. A longer glance away clears the blur.
+
+While the target is visible, press and release the left grip to cycle **Chromatic → Normal → Monochrome → Chromatic**. From the lab default, one press gives the sharp baseline. On first reaching half engagement the player should log `Target blur active. Mode Chromatic, sampling mip.` The RGB path uses a different sampling level for each channel. If Chromatic reports `sampling direct`, the driver fell back to uniform blur. The red dot alone confirms gaze tracking.
+
+Both scenes request eye tracking through `OVRManager`. The raycaster can request permission on its own in a custom rig. Choose one requester to avoid duplicate prompts.
+
+### Scene defaults
+
+| Setting | [SampleScene](Assets/Scenes/SampleScene.unity) | [HallwayScene](Assets/Scenes/HallwayScene.unity) |
+| --- | --- | --- |
+| Environment | 3DLab (default) | Hallway |
+| Starting focus mode | Chromatic | Monochrome |
+| Gaze source | Eye only | Eye preferred with head fallback |
+| Real eye gaze required for blur | Yes | Yes |
+| Fixation tolerance / optional temporal half-life | 0.35° / 0 ms | 0.35° / 0 ms |
+| Hold after tracking loss | 450 ms | 400 ms |
+| Hold during a continuous look away | 100 ms | 100 ms |
+| Fade after the hold | 1.5 s | 1.2 s |
+| Starting strength for each blur mode | 0.5 | 0.5 |
+| Initial fixation required | 50 ms | 50 ms |
+| Time from first valid sample to half / full engagement | 0.75 s / 1.45 s | 0.55 s / 1.05 s |
+
+To build the hallway, enable `HallwayScene` and disable `SampleScene` in **Build Profiles → Scene List**, then rebuild. For a **head-direction preview** without eye tracking, set `GazeFixationDepthRaycast.gazeMode` to `HeadOnly` and clear `GazeDrivenDepthOfFieldPPv2.requireEyeGazeForEngagement`. The red dot stays hidden during head fallback. Restore both settings before collecting eye-tracked data.
+
+## Running a trial
+
+The experiment has two practice trials followed by 15 randomized trials. The practice distances are 3.5 and 4.5 m. The main distances range from 2 to 5 m. Target identity is randomized separately.
+
+| State | What the participant sees or does |
+| --- | --- |
+| `EXP_START` | Start in the virtual environment. Advance to display the first target. |
+| `EXP_SHOW_TARGET` | Inspect the target. Advance when ready to judge the distance. |
+| `EXP_WALK` | The supplied scenes hide the target and show an opaque black view. Advance when the response is complete. |
+| `EXP_RECORDED` | The response has been logged. Advance to show the next target or finish. |
+| `EXP_FINISHED` | The session is complete. |
+
+**The black walking view is intentional.** Verify the trial sequence while stationary before using a supervised, unobstructed walking area. The right thumbstick also moves the rig virtually.
+
+### Recording
+
+`TargetAppear` appends a row to `Application.persistentDataPath/trial_log.csv` when the trial moves from walking to recorded. The columns are `trial_id`, `target_distance`, `focus_mode`, and `response_time_s`. Trial IDs start at zero. Distance is the requested placement in meters. Response time runs from target presentation through response confirmation. The logger captures the distance and mode before the walking view clears the target. A mode entry records the selection even if eye tracking never engaged the effect. The CSV omits the strength multiplier, so keep it fixed within a condition or record changes separately.
 
 ## Controls
 
-Controller input is handled by `TargetAppear`:
+| Action | Touch controller | Hand gesture |
+| --- | --- | --- |
+| Advance | A | Right index pinch |
+| Back | B | Right middle pinch |
+| Reset rig | Right index trigger | Left index pinch |
+| Virtual view | X | Left pinky pinch |
+| Passthrough view | Y | Left ring pinch |
+| Blank view | Left index trigger | Left middle pinch |
+| Restore current trial view | — | Left index and middle pinch together |
+| Move relative to head direction | Right thumbstick | — |
+| Cycle Normal (Off) → Monochrome → Chromatic | Left grip | — |
+| Step active strength from 0.5 to 4.0 in 0.5 increments | Right grip | — |
 
-| Input | Action |
+The side grips control focus while the normal camera is active. Release the grip between presses. The index triggers control the rig and viewing state.
+
+### Participant view on Windows
+
+Check the red dot during setup. With the player window focused, press **F8** to hide the grip guide, dot and tracking messages. Press **F8** again to restore them. To start with the guides hidden, run `FocusWeave.exe -participant`. These controls leave eye tracking, focus mode, trial timing and logging unchanged. A regular launch always starts with the guides visible.
+
+In `Auto`, hand gestures are active when Touch controllers are disconnected. Hold a pinch for 120 ms and release before the next action. The supplied scenes require high hand confidence and use a 350 ms cooldown. `HandOnly` and `ControllerOnly` control gesture detection on `HandTrackingTrialInput`. Set `TargetAppear.enableControllerInput` separately for controller trial navigation.
+
+## How focus stays stable
+
+1. [GazeFixationDepthRaycast](Assets/pseudoVarifocal/GazeFixationDepthRaycast.cs) validates each eye, combines usable samples, and raycasts in world space. Raw hit and tracking validity remain available to other scripts.
+2. [GazeFocusFilter](Assets/pseudoVarifocal/Focus/GazeFocusFilter.cs) checks the active target against the actual eye-to-target range. Near an edge, a soft hit uses the closest point on the gaze ray to the target. This keeps a background wall from pulling the focus point away.
+3. [GazeGeometry](Assets/pseudoVarifocal/Focus/GazeGeometry.cs) converts a small angular tolerance into a distance at the fixation. Within that radius the focus stays still. Beyond three times the radius it moves immediately. In between it takes one partial step and stops if the eye stops. Both eyes share one world point, projected separately as the head moves.
+4. A new fixation requires 50 ms of continuous on-target gaze. Brief passes leave the scene clear. Once the effect starts, a blink holds the accepted point, depth and blend level. A valid look away starts a fade sooner. Looking back reverses the fade without residual velocity or another wait. Switching trials, disabling the camera, removing the headset or selecting Off clears the previous fixation.
+5. The live red dot follows the eye ray independently. Just beyond the target edge, it moves gradually toward background depth using inverse distance. This avoids a sudden change in stereo disparity when the ray misses the collider.
+6. The [camera driver](Assets/pseudoVarifocal/GazeDrivenDepthOfFieldPPv2.cs) skips blur work when clear. During a fade the [shader](Assets/pseudoVarifocal/GazeDepthAwareFoveatedBlur.shader) keeps the sampling radius fixed for each stationary pixel and changes only the blend. Fine details no longer move between samples as blur builds. The source alpha stays unchanged for passthrough.
+
+### Focus modes
+
+FocusWeave simulates focus cues by changing the rendered image. The physical focal distance of the headset stays fixed. This approach is often called **pseudo-varifocal rendering**.
+
+| Mode | Rendering behavior |
 | --- | --- |
-| `A` | Advance experiment state |
-| `B` | Go back one state |
-| Right index trigger | Reset rig to `BeginPoint` / `resetTransform` |
-| `X` | Force virtual-only view |
-| `Y` | Force passthrough view |
-| Left index trigger | Force blank view |
+| Normal (`Off` in the Inspector and trial log) | The camera image passes through unchanged. |
+| Monochrome | Both scenes use the original direct sampling kernel with a 9 px radius limit. All color channels share the same blur. Clearing `useDirectBlurFallback` selects the optional mip path. |
+| Chromatic | Red, green, and blue sample different levels of a downsampled texture according to signed dioptric defocus. See [ChromaBlur implementation and references](docs/CHROMABLUR.md). |
 
-Runtime blur tuning (handled by `GazeDrivenDepthOfFieldPPv2`):
+To prescribe modes per trial, assign the camera driver to `TargetAppear.dofDriver` **and populate** `trialFocusModes`. Every unconfigured enum entry is Off. The supplied scenes leave the override unassigned so the starting mode and grip controls govern the session.
 
-| Input | Action |
+## Focus tuning
+
+Adjust the camera’s `GazeDrivenDepthOfFieldPPv2` component. Change one setting at a time and compare the same trial in both eyes.
+
+| Control | What to adjust |
 | --- | --- |
-| Left grip (press) | Cycle focus mode: Off → Monochrome → Chromatic |
-| Right grip (press) | Step blur strength through preset ladder (0.5 → 1.0 → 1.5 … 4.0) |
+| `fixationStabilityDegrees` | Sets the spatial tolerance. At 0.35°, the radius is about 6 mm per meter of eye-to-point range. Set to zero to pass through all movement. |
+| `fixationHalfLifeSeconds` | Adds optional time smoothing to position and depth. Both scenes use zero for an immediate response outside the stability band. |
+| `acquisitionDwellSeconds` | Continuous on-target time before blur first starts. Set to zero to allow brief passes. |
+| `smoothTimeAttack` | Seconds after the first fixation qualifies to reach half engagement. Full engagement takes twice as long. |
+| `disengageGraceSeconds`, `lookAwayGraceSeconds` | The first limits the hold for any gap. The second shortens it for continuous, valid gaze away from the target. |
+| `disengageFadeSeconds`, `smoothTimeDecay` | The first sets the time to clear after the hold. The second shapes the fade. |
+| `requireHitTargetCollider`, `sustainRadiusMeters` | Enable strict collider hits or allow a near miss within the radius. Both scenes permit a 0.45 m radius. |
+| `targetDepthToleranceMeters` | Sets the allowed range error relative to the target’s position from the eyes. |
+| `snapFocusToTargetDistance` | Use the trial’s placement distance. Disable to follow the filtered range to the accepted point. |
+| `monochromeBlurStrength`, `chromaticOverallStrength` | Set the blend strength for each mode independently. |
+| `varifocalOpticalFocusMeters`, `driveByVarifocalMismatch` | Provide an optional optical distance. Without a positive input, the driver applies a distance-based bias. |
+| `enableNearDistanceBoost`, `nearBoostPower` | Tune the extra strength near the lower distance reference. |
+| `downsampleBlurTexture`, `maxMip`, `maxChromaticMip` | Control texture resolution and the maximum blur level available to each mip path. |
 
-Hand input is handled by `HandTrackingTrialInput` when controllers are absent, or always when `inputMode` is set to `HandOnly`:
+### Diagnostics
 
-| Gesture | Action |
-| --- | --- |
-| Right index pinch | Advance experiment state |
-| Right middle pinch | Go back one state |
-| Left index pinch | Reset rig |
-| Left middle pinch | Force blank view |
-| Left ring pinch | Force passthrough view |
-| Left pinky pinch | Force virtual-only view |
-| Left index + middle pinch | Restore view for the current experiment state |
+- **No blur** — Check for `First valid eye gaze sample received` in the log, then confirm a target is visible and the mode is Monochrome or Chromatic. Look at the target and check for `Target blur active`. If the effect still does not engage, check the camera’s shader, `gazeSource` and `targetAppear` references. Head fallback alone cannot engage blur in the supplied scenes.
+- **Gaze offset or hitting the rig** — Assign `trackingSpace` to `OVRCameraRig/TrackingSpace`, `headFallbackCamera` to the HMD camera, and `ignoreRoot` to the rig root. Rebuild the ignore cache after adding rig colliders.
+- **Tracking status** — Both scenes show a message after 350 ms of continuous eye loss. It clears when tracking returns. Disable `showWorldDebugStatus` to hide it or enable `showOnScreenDebug` for detailed status.
+- **Checking fixation** — Both scenes use one live eye-only cursor, `GazeHitMarker`. To inspect the filtered blur center, disable that object and enable `drawRedDotWhenOnTarget`. The filtered point holds during a blink. On Windows, **F8** hides both types of marker and the tracking messages.
+- **Unexpected blank view** — Check `TargetAppear.state`, the normal and blank camera references, and the selected view mode. Passthrough also requires a configured Meta passthrough layer and runtime support.
 
-## How the Gaze-Driven Blur Works
+## Testing
 
-`GazeFixationDepthRaycast` produces a world-space gaze ray each frame. It prefers eye tracking when available, can fall back to the headset forward ray, raycasts into the scene, and publishes:
+The December 18 build passed **35 of 35 Unity EditMode tests** on Windows with Unity 6000.4.5f1. The graphics checks ran on an NVIDIA RTX 5090. Stereo alignment, tracking quality and controller feel still need a headset check.
 
-- current gaze ray origin and direction
-- whether real eye gaze was used this frame
-- hit collider, hit point, hit normal, and hit distance
-- smoothed fixation depth
-- optional world-space debug marker and headset-visible eye-tracking status
+[FocusGripGuideTests](Assets/Tests/Editor/FocusGripGuideTests.cs) simulates analog presses and releases, checks that holding a grip changes the setting once, cycles all eight strengths, and verifies that restoring the guide adds exactly one draw to the camera.
 
-`GazeDrivenDepthOfFieldPPv2` runs as a camera image effect. During `EXP_SHOW_TARGET`, it checks whether gaze is on the current target using collider ownership, depth tolerance, and an optional sustain radius. When engaged, it:
+Run **Window → General → Test Runner → EditMode** and select `FocusWeave.Focus.Tests`. The [tests](Assets/Tests/Editor) cover target edges and empty rays, small movements and abrupt reversals, release at 72/90/120 Hz, repeated stereo renders, blink recovery, trial resets and held pinches. [SceneFocusTests](Assets/Tests/Editor/SceneFocusTests.cs) opens a temporary preview of each scene, checks the optical defaults and shared gaze source, and applies the scene’s own timing to a 200 ms fixation followed by a blink.
 
-- computes per-eye stereo gaze UVs and selects the correct one in the shader
-- builds a mipmapped blur render texture
-- sends gaze, focus, fovea, blur, and depth parameters to `Hidden/GazeDepthAwareFoveatedBlur`
-- drives a continuous engagement level: holds at 1.0 during the grace window, then fades linearly to 0 over `disengageFadeSeconds` after gaze leaves the target
-- updates dynamic fovea degrees and blur multipliers based on target distance and diopter mismatch
+Run the Editor with graphics enabled for [FocusBlendTests](Assets/Tests/Editor/FocusBlendTests.cs). This test renders a high-frequency pattern at five blend levels. It checks that the fovea stays sharp, source alpha survives and every intermediate frame tracks the same two endpoints. It skips when Unity has no graphics device.
 
-### Focus Modes
+Before a participant session, check the following on the target headset.
 
-| Mode | Behavior |
-| --- | --- |
-| `Off` | Post-process bypassed — virtual scene renders normally, no blur applied |
-| `Monochrome` | Depth-aware foveated blur. Single-channel (not color-separated): blur ramps in with angular eccentricity from gaze center and with depth defocus from the focus plane. Controlled by `monochromeBlurStrength`. |
-| `Chromatic` | Thibos LCA simulation. Red, green, and blue channels are each sampled from the mip chain at a diopter-driven mip level computed from their respective chromatic offsets. This produces wavelength-dependent blur that approximates the longitudinal chromatic aberration of the human eye. Foveal weight reduces chroma at the fixation center to preserve acuity. Controlled by `chromaticOverallStrength`. |
+- Inspect a near and a far target in all three modes. Blink and slowly trace the target edge. Watch for a moving sharp region, a one-eye flash, or a diagnostic overlay.
+- On Windows, toggle **F8** while the target is visible. Confirm that the grip guide and dot disappear, the trial stays active and the effect continues to follow gaze. Restore the guides for troubleshooting.
+- Turn your head while keeping the target in view. Look away longer than the hold and fade, then return. The effect should clear fully and rebuild without a jump.
+- Remove the headset during a fixation, then put it back on facing a different part of the room. Confirm that the old focus does not flash on return.
+- Hold a pinch for a full second. Confirm a single transition. Advance to walking and back, then check that the old trial’s focus does not carry over.
+- Compare scene frame times with blur Off and enabled. Test both scenes separately. In the hallway, look up along the ceiling rails during a slow turn.
+- Verify that the logged distance and focus mode match what was shown.
 
-The shader reads `_CameraDepthTexture`, computes each pixel's diopter defocus from the focus plane, and applies more blur outside the foveal window or when depth differs from the focus plane. In Chromatic mode, the `CHROMABLUR_ON` keyword activates per-channel mip sampling instead of a single blurred value.
+## Earlier demo videos
 
-## Important Inspector References
+<details>
+<summary>Watch the original nine-part demo</summary>
 
-On the camera with `GazeDrivenDepthOfFieldPPv2`:
+### Part 1
 
-- `gazeSource`: assign the object with `GazeFixationDepthRaycast`
-- `targetAppear`: assign the object with `TargetAppear`
-- `blurShader`: assign `Hidden/GazeDepthAwareFoveatedBlur`
-- `focusMode`: start in `Monochrome` for the classic blur or `Chromatic` for LCA simulation
+https://github.com/user-attachments/assets/390d2034-c4d7-41c2-8a8c-a8b9b05ec7f7
 
-On `GazeFixationDepthRaycast`:
+### Part 2
 
-- `trackingSpace`: assign `OVRCameraRig/TrackingSpace`
-- `headFallbackCamera`: assign the HMD camera, or leave it to resolve `Camera.main`
-- `ignoreRoot`: assign the rig root so gaze raycasts ignore the user rig and hands
-- `gazeMode`: use `EyePreferred_HeadFallback` for development and `EyeOnly` for strict eye-tracking runs
+https://github.com/user-attachments/assets/f5c0bc25-02a3-4405-86d7-eef35e9f946f
 
-On `TargetAppear`:
+### Part 3
 
-- `LabEnvironment`: root of the virtual environment
-- `camBlank`: blank/walking view object
-- `NormalCam`: normal viewing camera object
-- `passthroughLayer`: Meta passthrough layer
-- `BochaoTargets`: target pool
-- `BeginPoint` or `resetTransform`: participant reset reference
-- `player` and `playerHead`: rig root and HMD camera
+https://github.com/user-attachments/assets/fba88f59-2bbf-49c4-8a3a-8f9b7a8797cb
 
-## Tuning Notes
+### Part 4
 
-Useful `GazeDrivenDepthOfFieldPPv2` controls:
+https://github.com/user-attachments/assets/c33d84ce-f9b3-4ba3-adb9-1e7fa1dc6550
 
-- `focusMode`: `Off`, `Monochrome`, or `Chromatic`. Switchable at runtime with left grip.
-- `monochromeBlurStrength`: multiplier on top of the computed blur in Monochrome mode.
-- `chromaticOverallStrength`: blend strength of the chromatic blur over the sharp image.
-- `chromaticOffsetR/G/B`: per-channel dioptric offsets (Thibos defaults: −0.4 / 0.0 / +1.0 D).
-- `chromaticBlurStrength`: scales diopters → mip level for chromatic sampling.
-- `chromaticFovealWeight`: how much chroma blur is suppressed at the fixation center (0 = none at center, 1 = full).
-- `maxChromaticMip`: upper mip clamp for per-channel chromatic samples.
-- `requireHitTargetCollider`: require gaze to hit the active target collider.
-- `sustainRadiusMeters`: keeps blur alive near the target to reduce flicker.
-- `targetDepthToleranceMeters`: controls how close the gaze hit/projection must be to the target depth.
-- `smoothTimeAttack`, `smoothTimeDecay`, `disengageGraceSeconds`: shape blur engagement and the grace hold.
-- `disengageFadeSeconds`: time to fade from full blur to clear after grace ends. Larger = slower clearing, less pop.
-- `snapFocusToTargetDistance`: focuses the shader on the known trial distance instead of raw gaze depth.
-- `varifocalOpticalFocusMeters`: optional external optical focus distance in meters.
-- `enableNearDistanceBoost`: increases blur response for close targets.
-- `nearStrengthBoostAtMinDistance`, `nearBaseBlurBoostAtMinDistance`, `nearBoostPower`: shape the near-distance boost curve.
-- `nearBoostPreferMatched`: concentrate the near boost when optical focus matches gaze, preserving far-target appearance.
-- `maxMip`, `downsampleBlurTexture`, `useDirectBlurFallback`: quality/performance controls.
+### Part 5
 
-## Troubleshooting
+https://github.com/user-attachments/assets/b46a530e-66f5-412f-ae68-f94d1f19b8ec
 
-- No eye tracking: confirm the device supports eye tracking, the Oculus loader is active, eye tracking is enabled in Meta/Oculus settings, and runtime permission is granted.
-- Gaze appears offset: make sure `trackingSpace` is the `OVRCameraRig/TrackingSpace` transform, not a camera or eye anchor.
-- Blur never engages: confirm `TargetAppear` is in `EXP_SHOW_TARGET`, the current target has an enabled collider, and `gazeSource.UsedEyeGazeThisFrame` is true if `requireEyeGazeForEngagement` is enabled.
-- Chromatic mode looks wrong: check that `blurShader` is assigned and the `CHROMABLUR_ON` keyword is being toggled (visible in Frame Debugger). Confirm `chromaticOffsetR/G/B` and `chromaticBlurStrength` are set to non-zero values.
-- Everything raycasts against the player rig: assign `ignoreRoot` on `GazeFixationDepthRaycast` and call `RebuildIgnoreColliderCache` after changing rig colliders.
-- Target disappears while walking: this is expected when `hideTargetWhenWalking` is enabled.
-- Passthrough view is blank or wrong: check the `OVRPassthroughLayer` reference and the view-mode visibility flags on `TargetAppear`.
+### Part 6
 
-## Acknowledgments
+https://github.com/user-attachments/assets/e94d3239-c14c-4fa7-8a57-3b399c059fa0
 
-The lab environment model used in the distance-judgment scene belongs to Michigan Technological University and was provided by Scott Kuhl. It is included here with permission for use within this research prototype.
+### Part 7
 
-## License
+https://github.com/user-attachments/assets/1c714702-6c2c-44f6-9c8f-d5a97b64b73a
 
-This project is released under the MIT License. See `LICENSE` for details.
+### Part 8
 
-The MIT license applies to project code authored for FocusWeave. Third-party assets — including the Michigan Tech lab model by Scott Kuhl — retain their original ownership and are used with permission; they are not covered by the MIT license of this repository.
+https://github.com/user-attachments/assets/2119b48e-7bcb-43ae-8b2e-d8786174ef35
+
+### Part 9
+
+https://github.com/user-attachments/assets/f7941096-7c4c-4c06-b43a-007dff961e70
+
+</details>
+
+## Project files
+
+- [Trial controller](Assets/DistanceJudgmentMaterial/TargetAppear.cs) and [target pool](Assets/DistanceJudgmentMaterial/BochaoTargets.prefab)
+- [Hand input](Assets/pseudoVarifocal/HandTrackingTrialInput.cs) and [optional world marker](Assets/pseudoVarifocal/CurrentTargetOnlyWorldDot.cs)
+- [XR settings](Assets/XR/Settings/OculusSettings.asset) and [Unity version](ProjectSettings/ProjectVersion.txt)
+- [Included ONNX model](Assets/pretrained_model/GazeFixationGate.onnx). The runtime focus filter uses deterministic gaze and geometry checks.
+
+## Credits and license
+
+The lab environment belongs to Michigan Technological University. Scott Kuhl provided it with permission for use in this research prototype.
+
+FocusWeave’s original code is released under the [MIT License](LICENSE). Third-party assets, including the lab model, retain their original ownership and licensing terms.

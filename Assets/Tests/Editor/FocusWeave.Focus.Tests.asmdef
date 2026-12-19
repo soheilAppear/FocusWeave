@@ -1,0 +1,7 @@
+{
+    "name": "FocusWeave.Focus.Tests",
+    "rootNamespace": "FocusWeave.Tests",
+    "references": [ "FocusWeave.Focus" ],
+    "includePlatforms": [ "Editor" ],
+    "optionalUnityReferences": [ "TestAssemblies" ]
+}

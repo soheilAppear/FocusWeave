@@ -1,11 +1,6 @@
-// TargetAppear.cs
-// Updated to: (1) use Rigidbody.velocity (portable), (2) expose public state helpers,
-// (3) add visibility alias for other scripts, (4) optional controller input enable/disable.
-//
-// NOTE: This file remains in OculusSampleFramework namespace.
-
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using UnityEngine;
@@ -135,11 +130,10 @@ namespace OculusSampleFramework
         private string _csvPath;
         private float _trialStartTime;
 
-        private static readonly float[] _strengthSteps = { 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f, 4.0f };
-        private int _strengthStepIndex = 1; // default 1.0f
-
-        private bool _leftGripWasDown = false;
-        private bool _rightGripWasDown = false;
+        // Keep a snapshot when the viewing period ends. The walking view can
+        // clear the live target and disable the camera before the response.
+        private float _viewedDistanceMeters;
+        private GazeDrivenDepthOfFieldPPv2.FocusMode? _viewedFocusMode;
 
         private readonly List<float> Pre_List = new List<float> { 3.5f, 4.5f };
         private readonly List<float> lst = new List<float> { 2f, 2f, 2f, 2.5f, 3f, 3f, 3f, 3.5f, 4f, 4f, 4f, 4.5f, 5f, 5f, 5f };
@@ -186,12 +180,17 @@ namespace OculusSampleFramework
 
         private Material[] _targetMaterials;
 
+        // Reuse the buffers when changing views. Collecting fresh arrays for
+        // the lab and every target can introduce a hitch at trial boundaries.
+        private readonly List<Renderer> _renderers = new List<Renderer>();
+        private readonly List<Collider> _colliders = new List<Collider>();
+
         // ----------------------------
         // Debug / utilities
         // ----------------------------
 
         [Header("Debug")]
-        public bool debugLog = true;
+        public bool debugLog = false;
         public bool enableDebugHotkeys = true;
 
         [Header("Target Collider")]
@@ -324,8 +323,7 @@ namespace OculusSampleFramework
 
             bool wantColliders = keepEnvironmentCollidersEnabled;
 
-            SetEnvironmentRenderersVisible(wantVisuals);
-            SetEnvironmentCollidersEnabled(wantColliders);
+            SetVisualAndColliderState(LabEnvironment, wantVisuals, wantColliders);
 
             if (debugLog)
             {
@@ -336,22 +334,6 @@ namespace OculusSampleFramework
                     " envColliders=" + (wantColliders ? "on" : "off")
                 );
             }
-        }
-
-        private void SetEnvironmentRenderersVisible(bool visible)
-        {
-            if (LabEnvironment == null) return;
-            var renderers = LabEnvironment.GetComponentsInChildren<Renderer>(true);
-            for (int i = 0; i < renderers.Length; i++)
-                renderers[i].enabled = visible;
-        }
-
-        private void SetEnvironmentCollidersEnabled(bool enabled)
-        {
-            if (LabEnvironment == null) return;
-            var cols = LabEnvironment.GetComponentsInChildren<Collider>(true);
-            for (int i = 0; i < cols.Length; i++)
-                cols[i].enabled = enabled;
         }
 
         public bool IsColliderFromCurrentTarget(Collider col)
@@ -373,7 +355,7 @@ namespace OculusSampleFramework
             {
                 GameObject t = BochaoTargets[i];
                 if (t == null) continue;
-                SetTargetVisualAndColliderState(t, visualsEnabled: false, collidersEnabled: false);
+                SetVisualAndColliderState(t, visualsEnabled: false, collidersEnabled: false);
             }
         }
 
@@ -409,7 +391,7 @@ namespace OculusSampleFramework
             if (autoApplyTargetMaterials)
                 ApplyTargetMaterial(target, targetIndex);
 
-            SetTargetVisualAndColliderState(target, visualsEnabled: true, collidersEnabled: true);
+            SetVisualAndColliderState(target, visualsEnabled: true, collidersEnabled: true);
 
             CurrentTargetTransform = target.transform;
             CurrentTargetDistanceMeters = d;
@@ -417,7 +399,7 @@ namespace OculusSampleFramework
 
             TargetChangeStamp++;
 
-            if (dofDriver != null && currentTrial < trialFocusModes.Length)
+            if (dofDriver != null && trialFocusModes != null && currentTrial < trialFocusModes.Length)
                 dofDriver.focusMode = trialFocusModes[currentTrial];
 
             _trialStartTime = Time.time;
@@ -433,17 +415,17 @@ namespace OculusSampleFramework
             }
         }
 
-        private void SetTargetVisualAndColliderState(GameObject target, bool visualsEnabled, bool collidersEnabled)
+        private void SetVisualAndColliderState(GameObject target, bool visualsEnabled, bool collidersEnabled)
         {
             if (target == null) return;
 
-            var rends = target.GetComponentsInChildren<Renderer>(true);
-            for (int i = 0; i < rends.Length; i++)
-                rends[i].enabled = visualsEnabled;
+            target.GetComponentsInChildren(true, _renderers);
+            foreach (var renderer in _renderers)
+                if (renderer.enabled != visualsEnabled) renderer.enabled = visualsEnabled;
 
-            var cols = target.GetComponentsInChildren<Collider>(true);
-            for (int i = 0; i < cols.Length; i++)
-                cols[i].enabled = collidersEnabled;
+            target.GetComponentsInChildren(true, _colliders);
+            foreach (var collider in _colliders)
+                if (collider.enabled != collidersEnabled) collider.enabled = collidersEnabled;
         }
 
         private void ApplyTargetMaterial(GameObject target, int targetIndex)
@@ -485,7 +467,8 @@ namespace OculusSampleFramework
                 if (mat.HasProperty("_EmissionColor")) mat.SetColor("_EmissionColor", baseColor * emissionIntensity);
             }
 
-            foreach (var r in target.GetComponentsInChildren<Renderer>(true))
+            target.GetComponentsInChildren(true, _renderers);
+            foreach (var r in _renderers)
                 r.sharedMaterial = _targetMaterials[targetIndex];
         }
 
@@ -698,6 +681,7 @@ namespace OculusSampleFramework
 
                 case ExpState.EXP_SHOW_TARGET:
                 {
+                    CaptureViewingConditions();
                     state = ExpState.EXP_WALK;
 
                     if (hideTargetWhenWalking)
@@ -860,19 +844,18 @@ namespace OculusSampleFramework
             if (enableControllerInput)
                 PollControllerInput();
 
-            // Grip buttons always active regardless of enableControllerInput
-            PollGripButtons();
-
+            // Grip input belongs to the camera driver. Polling it here as well
+            // would advance two modes per press when a trial driver is assigned.
             if (!enableDebugHotkeys)
                 return;
 
             if (enableControllerInput)
             {
                 // Debug hotkeys on controllers
-                if (OVRInput.GetDown(OVRInput.Button.Three)) // X
+                if (OVRInput.GetDown(OVRInput.Button.Three, OVRInput.Controller.Touch)) // X
                     ApplyViewMode(ViewMode.VirtualOnly);
 
-                if (OVRInput.GetDown(OVRInput.Button.Four))  // Y
+                if (OVRInput.GetDown(OVRInput.Button.Four, OVRInput.Controller.Touch))  // Y
                     ApplyViewMode(ViewMode.Passthrough);
 
                 if (OVRInput.GetDown(OVRInput.Button.PrimaryIndexTrigger, OVRInput.Controller.Touch)) // Left trigger
@@ -880,55 +863,12 @@ namespace OculusSampleFramework
             }
         }
 
-        private void PollGripButtons()
-        {
-            float lg = OVRInput.Get(OVRInput.RawAxis1D.LHandTrigger);
-            float rg = OVRInput.Get(OVRInput.RawAxis1D.RHandTrigger);
-
-            if (Time.frameCount % 60 == 0)
-                Debug.Log("[TargetAppear] Grip axes — L:" + lg.ToString("F2") + " R:" + rg.ToString("F2") +
-                          " dofDriver=" + (dofDriver != null ? dofDriver.name : "NULL"));
-
-            bool leftGripDown  = lg > 0.5f;
-            bool rightGripDown = rg > 0.5f;
-
-            if (leftGripDown && !_leftGripWasDown)
-            {
-                if (dofDriver == null)
-                    Debug.LogWarning("[TargetAppear] Left grip pressed but dofDriver is not assigned.");
-                else
-                {
-                    int next = ((int)dofDriver.focusMode + 1) % 3;
-                    dofDriver.focusMode = (GazeDrivenDepthOfFieldPPv2.FocusMode)next;
-                    Debug.Log("[TargetAppear] Focus mode → " + dofDriver.focusMode);
-                }
-            }
-            _leftGripWasDown = leftGripDown;
-
-            if (rightGripDown && !_rightGripWasDown)
-            {
-                if (dofDriver == null)
-                    Debug.LogWarning("[TargetAppear] Right grip pressed but dofDriver is not assigned.");
-                else
-                {
-                    _strengthStepIndex = (_strengthStepIndex + 1) % _strengthSteps.Length;
-                    float val = _strengthSteps[_strengthStepIndex];
-
-                    if (dofDriver.focusMode == GazeDrivenDepthOfFieldPPv2.FocusMode.Monochrome)
-                        dofDriver.monochromeBlurStrength = val;
-                    else if (dofDriver.focusMode == GazeDrivenDepthOfFieldPPv2.FocusMode.Chromatic)
-                        dofDriver.chromaticOverallStrength = val;
-
-                    Debug.Log("[TargetAppear] Blur strength → " + val + " (mode: " + dofDriver.focusMode + ")");
-                }
-            }
-            _rightGripWasDown = rightGripDown;
-        }
-
         private void PollControllerInput()
         {
-            bool aPressed = OVRInput.GetDown(OVRInput.Button.One);
-            bool bPressed = OVRInput.GetDown(OVRInput.Button.Two);
+            // Meta also maps pinches to virtual buttons on the active hand.
+            // Leave those to HandTrackingTrialInput so dwell is applied once.
+            bool aPressed = OVRInput.GetDown(OVRInput.Button.One, OVRInput.Controller.Touch);
+            bool bPressed = OVRInput.GetDown(OVRInput.Button.Two, OVRInput.Controller.Touch);
 
             if (aPressed) AdvanceState();
             if (bPressed) BackState();
@@ -955,7 +895,7 @@ namespace OculusSampleFramework
             // Right thumbstick: walk forward/back and strafe, oriented to the HMD look direction
             if (player != null)
             {
-                Vector2 moveAxis = OVRInput.Get(OVRInput.Axis2D.SecondaryThumbstick);
+                Vector2 moveAxis = OVRInput.Get(OVRInput.Axis2D.SecondaryThumbstick, OVRInput.Controller.Touch);
                 if (moveAxis.sqrMagnitude > 0.01f)
                 {
                     Camera head = playerHead != null ? playerHead : Camera.main;
@@ -994,16 +934,24 @@ namespace OculusSampleFramework
             }
         }
 
+        private void CaptureViewingConditions()
+        {
+            _viewedDistanceMeters = CurrentTargetDistanceMeters;
+            // Looking up the camera for logging must not opt a scene into per-trial mode overrides.
+            var driver = dofDriver;
+            if (driver == null && playerHead != null)
+                driver = playerHead.GetComponent<GazeDrivenDepthOfFieldPPv2>();
+            _viewedFocusMode = driver != null ? driver.focusMode : (GazeDrivenDepthOfFieldPPv2.FocusMode?)null;
+        }
+
         private void LogTrialToCsv()
         {
             if (string.IsNullOrEmpty(_csvPath)) return;
 
             float responseTime = Time.time - _trialStartTime;
-            float dist = CurrentTargetDistanceMeters;
-            string modeName = (dofDriver != null) ? dofDriver.focusMode.ToString() : "Unknown";
-
-            string row = string.Format("{0},{1:F2},{2},{3:F3}\n",
-                currentTrial, dist, modeName, responseTime);
+            string modeName = _viewedFocusMode?.ToString() ?? "Unknown";
+            string row = string.Format(CultureInfo.InvariantCulture, "{0},{1:F2},{2},{3:F3}\n",
+                currentTrial, _viewedDistanceMeters, modeName, responseTime);
 
             try
             {
